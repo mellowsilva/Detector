@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Sleep Detection → Firebase</title>
+
+  <!-- MediaPipe Face Mesh -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+  <style>
+    body {
+      margin: 0;
+      padding: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      background: #1a1a1a;
+      font-family: "Segoe UI", sans-serif;
+      color: #eee;
+      flex-direction: column;
+      gap: 20px;
+      padding: 20px;
+    }
+
+    #config-panel {
+      background: rgba(0, 0, 0, 0.7);
+      padding: 20px;
+      border-radius: 8px;
+      border: 2px solid #444;
+      max-width: 600px;
+      width: 100%;
+    }
+
+    #config-panel h3 {
+      margin-top: 0;
+      color: #00FFAA;
+    }
+
+    #config-panel input {
+      width: 100%;
+      padding: 8px;
+      margin: 8px 0;
+      background: #333;
+      border: 1px solid #555;
+      color: #fff;
+      border-radius: 4px;
+      font-size: 14px;
+    }
+
+    #config-panel button {
+      width: 100%;
+      padding: 10px;
+      background: #00FFAA;
+      border: none;
+      border-radius: 4px;
+      font-size: 16px;
+      font-weight: bold;
+      cursor: pointer;
+      color: #000;
+    }
+
+    #config-panel button:hover {
+      background: #00DD88;
+    }
+
+    #video-container {
+      position: relative;
+      width: 640px;
+      height: 480px;
+      border: 3px solid #444;
+      border-radius: 12px;
+      box-shadow: 0 0 20px rgba(0, 0, 0, 0.8);
+      overflow: hidden;
+      background: #000;
+      display: none;
+    }
+
+    #video-container.active {
+      display: block;
+    }
+
+    #videoElement {
+      display: none;
+    }
+
+    #outputCanvas {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    #ear-display {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      background: rgba(0, 0, 0, 0.6);
+      padding: 6px 10px;
+      border-radius: 4px;
+      font-size: 18px;
+      font-weight: bold;
+      color: #fff;
+      z-index: 2;
+    }
+
+    #step-display {
+      position: absolute;
+      top: 50px;
+      left: 12px;
+      background: rgba(0, 0, 0, 0.6);
+      padding: 6px 10px;
+      border-radius: 4px;
+      font-size: 16px;
+      font-weight: bold;
+      color: #fff;
+      z-index: 2;
+    }
+
+    #info {
+      position: absolute;
+      bottom: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 0, 0.6);
+      padding: 4px 8px;
+      border-radius: 4px;
+      font-size: 14px;
+      z-index: 2;
+      white-space: nowrap;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+
+<body>
+  <!-- Configuration Panel -->
+  <div id="config-panel">
+    <h3>🚗 Driver Drowsiness Detection Setup</h3>
+    <label>Driver MID (Machine ID):</label>
+    <input type="text" id="mid-input" placeholder="e.g., DRIVER001" value="DRIVER001" />
+    
+    <button id="start-btn">Start Detection</button>
+    <div id="firebase-status" style="margin-top: 10px; font-size: 12px; color: #888;">Loading Firebase...</div>
+  </div>
+
+  <!-- Video Detection Container -->
+  <div id="video-container">
+    <video id="videoElement" autoplay playsinline muted></video>
+    <canvas id="outputCanvas"></canvas>
+    <div id="ear-display">EAR: --</div>
+    <div id="step-display">Step: 0 (Normal)</div>
+    <div id="info">Initializing camera...</div>
+  </div>
+
+  <!-- Firebase SDK from CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/9.17.1/firebase-app-compat.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/9.17.1/firebase-database-compat.min.js"></script>
+
+  <script>
+    // ────────────────────────────────────────────────────────────────
+    // CONFIGURATION
+    // ────────────────────────────────────────────────────────────────
+    const EAR_THRESHOLD = 0.212;
+    const EYES_CLOSED_DURATION = 3000; // 3 seconds
+    const EYES_OPEN_ABORT_DURATION = 2000; // 2 seconds to abort
+
+    // Firebase Configuration
+    const firebaseConfig = {
+      apiKey: "AIzaSyBMEWfa5lPKqhE5s2CJ6Gwp_KC1vjSSDSg",
+      authDomain: "detector-99ae5.firebaseapp.com",
+      databaseURL: "https://detector-99ae5-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "detector-99ae5",
+      storageBucket: "detector-99ae5.firebasestorage.app",
+      messagingSenderId: "1023302355765",
+      appId: "1:1023302355765:web:19eca0288902ee253a5a7c"
+    };
+
+    // DOM references
+    const configPanel = document.getElementById("config-panel");
+    const midInput = document.getElementById("mid-input");
+    const startBtn = document.getElementById("start-btn");
+    const firebaseStatus = document.getElementById("firebase-status");
+    const videoContainer = document.getElementById("video-container");
+    const videoElement = document.getElementById("videoElement");
+    const canvasElement = document.getElementById("outputCanvas");
+    const canvasCtx = canvasElement.getContext("2d");
+    const earDisplay = document.getElementById("ear-display");
+    const stepDisplay = document.getElementById("step-display");
+    const infoDiv = document.getElementById("info");
+
+    // Face mesh landmarks
+    const LEFT_EYE_INDICES  = [33, 160, 158, 133, 153, 144];
+    const RIGHT_EYE_INDICES = [362, 385, 387, 263, 373, 380];
+
+    // State variables
+    let driverMID = null;
+    let database = null;
+    let driverRef = null;
+    let currentStep = 0;
+    let eyesClosedStartTime = null;
+    let eyesOpenStartTime = null;
+    let isProcessingStep = false;
+    let firebaseInitialized = false;
+    let stepProgressionTimer = null;
+
+    // ────────────────────────────────────────────────────────────────
+    // WAIT FOR FIREBASE TO LOAD
+    // ────────────────────────────────────────────────────────────────
+    function waitForFirebase() {
+      return new Promise((resolve, reject) => {
+        let attempts = 0;
+        const maxAttempts = 50; // 5 seconds
+        
+        const checkFirebase = setInterval(() => {
+          attempts++;
+          
+          if (typeof firebase !== 'undefined') {
+            clearInterval(checkFirebase);
+            firebaseStatus.textContent = "✅ Firebase Ready";
+            firebaseStatus.style.color = "#00FFAA";
+            resolve();
+          } else if (attempts >= maxAttempts) {
+            clearInterval(checkFirebase);
+            firebaseStatus.textContent = "❌ Firebase failed to load";
+            firebaseStatus.style.color = "#ff4444";
+            reject(new Error("Firebase timeout"));
+          }
+        }, 100);
+      });
+    }
+
+    // Initialize when page loads
+    waitForFirebase().catch(err => {
+      console.error("Firebase loading error:", err);
+      alert("Failed to load Firebase. Please refresh the page.");
+    });
+
+    // ────────────────────────────────────────────────────────────────
+    // START BUTTON HANDLER
+    // ────────────────────────────────────────────────────────────────
+    startBtn.addEventListener("click", async () => {
+      driverMID = midInput.value.trim();
+      
+      if (!driverMID) {
+        alert("Please enter a Driver MID");
+        return;
+      }
+
+      if (typeof firebase === 'undefined') {
+        alert("Firebase is still loading. Please wait a moment and try again.");
+        return;
+      }
+
+      try {
+        // Initialize Firebase (only once)
+        if (!firebaseInitialized) {
+          firebase.initializeApp(firebaseConfig);
+          firebaseInitialized = true;
+        }
+        
+        database = firebase.database();
+        driverRef = database.ref(`drivers/${driverMID}`);
+        
+        // Initialize driver data
+        await driverRef.set({
+          step: 0,
+          timestamp: Date.now(),
+          eyesOpen: true,
+          abortDetected: false,
+          touchButtonPressed: false,
+          crashDetected: false,
+          accelerometerData: { x: 0, y: 0, z: 0 }
+        });
+
+        // Listen for abort signals from Wemos
+        driverRef.on('value', (snapshot) => {
+          const data = snapshot.val();
+          if (data) {
+            // Check for abort conditions
+            if (data.touchButtonPressed || data.abortDetected) {
+              handleAbort();
+            }
+            
+            // Check for crash
+            if (data.crashDetected) {
+              handleCrash();
+            }
+          }
+        });
+
+        configPanel.classList.add("hidden");
+        videoContainer.classList.add("active");
+        initializeCamera();
+      } catch (error) {
+        alert("Firebase initialization failed: " + error.message);
+        console.error(error);
+      }
+    });
+
+    // ────────────────────────────────────────────────────────────────
+    // COMPUTE EAR (Eye Aspect Ratio)
+    // ────────────────────────────────────────────────────────────────
+    function computeEAR(landmarks, indices) {
+      const p0 = landmarks[indices[0]];
+      const p1 = landmarks[indices[1]];
+      const p2 = landmarks[indices[2]];
+      const p3 = landmarks[indices[3]];
+      const p4 = landmarks[indices[4]];
+      const p5 = landmarks[indices[5]];
+
+      function dist(a, b) {
+        const dx = (a.x - b.x) * canvasElement.width;
+        const dy = (a.y - b.y) * canvasElement.height;
+        return Math.hypot(dx, dy);
+      }
+
+      const vert1 = dist(p1, p5);
+      const vert2 = dist(p2, p4);
+      const vert  = (vert1 + vert2) / 2;
+      const horiz = dist(p0, p3);
+      
+      if (horiz === 0) return 0;
+      return vert / horiz;
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // HANDLE ABORT
+    // ────────────────────────────────────────────────────────────────
+    function handleAbort() {
+      if (currentStep === 0 && !isProcessingStep) return;
+      
+      console.log("Abort detected - returning to Step 0");
+      
+      // Clear any pending step progression timers
+      if (stepProgressionTimer) {
+        clearTimeout(stepProgressionTimer);
+        stepProgressionTimer = null;
+      }
+      
+      // Reset all state
+      currentStep = 0;
+      isProcessingStep = false;
+      eyesClosedStartTime = null;
+      eyesOpenStartTime = null;
+      
+      driverRef.update({
+        step: 0,
+        timestamp: Date.now(),
+        eyesOpen: true,
+        abortDetected: false,
+        touchButtonPressed: false
+      });
+      
+      updateStepDisplay();
+      infoDiv.textContent = "✅ System reset - Monitoring";
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // HANDLE CRASH
+    // ────────────────────────────────────────────────────────────────
+    function handleCrash() {
+      console.log("CRASH DETECTED!");
+      isProcessingStep = true;
+      stepDisplay.textContent = "🚨 CRASH DETECTED - EMERGENCY";
+      stepDisplay.style.background = "rgba(255, 0, 0, 0.9)";
+      infoDiv.textContent = "⚠️ Emergency signal sent";
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // UPDATE STEP DISPLAY
+    // ────────────────────────────────────────────────────────────────
+    function updateStepDisplay() {
+      const stepTexts = {
+        0: "Step 0: Normal Monitoring",
+        1: "Step 1: Eyes Closed Detected",
+        2: "Step 2: Interior Light Warning",
+        3: "Step 3: External Alert",
+        4: "Step 4: ADAS Takeover",
+        5: "Step 5: Vehicle Stopped"
+      };
+      
+      stepDisplay.textContent = stepTexts[currentStep] || `Step ${currentStep}`;
+      stepDisplay.style.background = currentStep > 0 
+        ? "rgba(255, 100, 0, 0.7)" 
+        : "rgba(0, 128, 0, 0.6)";
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // PROGRESS TO NEXT STEP
+    // ────────────────────────────────────────────────────────────────
+    function progressToStep(step) {
+      if (isProcessingStep && step !== currentStep + 1) return; // Prevent jumping steps
+      
+      // Clear any existing timer
+      if (stepProgressionTimer) {
+        clearTimeout(stepProgressionTimer);
+        stepProgressionTimer = null;
+      }
+      
+      currentStep = step;
+      driverRef.update({
+        step: step,
+        timestamp: Date.now()
+      });
+      
+      updateStepDisplay();
+      
+      // Auto-progress through steps 2-5
+      if (step >= 2 && step <= 5) {
+        isProcessingStep = true;
+        const durations = { 2: 3000, 3: 3000, 4: 5000, 5: 0 };
+        
+        if (step < 5) {
+          stepProgressionTimer = setTimeout(() => {
+            stepProgressionTimer = null;
+            isProcessingStep = false;
+            progressToStep(step + 1);
+          }, durations[step]);
+        }
+      } else {
+        isProcessingStep = false;
+      }
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // onResults() - Process each camera frame
+    // ────────────────────────────────────────────────────────────────
+    function onResults(results) {
+      canvasElement.width  = videoElement.videoWidth;
+      canvasElement.height = videoElement.videoHeight;
+
+      canvasCtx.save();
+      canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+      canvasCtx.drawImage(results.image, 0, 0, canvasElement.width, canvasElement.height);
+
+      if (results.multiFaceLandmarks && results.multiFaceLandmarks.length > 0) {
+        const landmarks = results.multiFaceLandmarks[0];
+
+        // Draw mesh
+        drawConnectors(
+          canvasCtx,
+          landmarks,
+          FACEMESH_TESSELATION,
+          { color: "#00FFAA", lineWidth: 0.5 }
+        );
+
+        // Compute EAR
+        const leftEAR  = computeEAR(landmarks, LEFT_EYE_INDICES);
+        const rightEAR = computeEAR(landmarks, RIGHT_EYE_INDICES);
+        const avgEAR   = (leftEAR + rightEAR) / 2.0;
+
+        // Update EAR display
+        earDisplay.textContent = `EAR: ${avgEAR.toFixed(3)}`;
+        earDisplay.style.background = (avgEAR < EAR_THRESHOLD)
+          ? "rgba(255, 0, 0, 0.6)"
+          : "rgba(0, 128, 0, 0.6)";
+
+        const eyesClosed = avgEAR < EAR_THRESHOLD;
+        const now = Date.now();
+
+        // Update Firebase with eye status
+        if (driverRef) {
+          driverRef.update({ eyesOpen: !eyesClosed });
+        }
+
+        // EYES CLOSED LOGIC
+        if (eyesClosed) {
+          eyesOpenStartTime = null;
+          
+          if (currentStep === 0 && !isProcessingStep) {
+            if (!eyesClosedStartTime) {
+              eyesClosedStartTime = now;
+              infoDiv.textContent = "⚠️ Eyes closed... waiting 3 seconds";
+            } else if (now - eyesClosedStartTime >= EYES_CLOSED_DURATION) {
+              eyesClosedStartTime = null;
+              progressToStep(1);
+              infoDiv.textContent = "⚠️ Step 1 triggered";
+              
+              // Auto-progress to Step 2 after 3 seconds
+              setTimeout(() => {
+                if (currentStep === 1 && !isProcessingStep) {
+                  progressToStep(2);
+                }
+              }, 3000);
+            }
+          }
+        } 
+        // EYES OPEN LOGIC
+        else {
+          eyesClosedStartTime = null;
+          
+          // Check for abort (eyes open > 2s during any active step)
+          if (currentStep > 0 || isProcessingStep) {
+            if (!eyesOpenStartTime) {
+              eyesOpenStartTime = now;
+              infoDiv.textContent = "👁️ Eyes open - checking for abort...";
+            } else if (now - eyesOpenStartTime >= EYES_OPEN_ABORT_DURATION) {
+              eyesOpenStartTime = null;
+              driverRef.update({ abortDetected: true });
+              handleAbort();
+            }
+          } else if (currentStep === 0 && !isProcessingStep) {
+            eyesOpenStartTime = null;
+            infoDiv.textContent = "✅ Monitoring - Eyes open";
+          }
+        }
+      }
+
+      canvasCtx.restore();
+    }
+
+    // ────────────────────────────────────────────────────────────────
+    // INITIALIZE FACEMESH
+    // ────────────────────────────────────────────────────────────────
+    const faceMesh = new FaceMesh({
+      locateFile: (file) => {
+        return `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`;
+      }
+    });
+    faceMesh.setOptions({
+      maxNumFaces: 1,
+      refineLandmarks: true,
+      minDetectionConfidence: 0.7,
+      minTrackingConfidence: 0.7
+    });
+    faceMesh.onResults(onResults);
+
+    // ────────────────────────────────────────────────────────────────
+    // INITIALIZE CAMERA
+    // ────────────────────────────────────────────────────────────────
+    function initializeCamera() {
+      const mpCamera = new Camera(videoElement, {
+        onFrame: async () => {
+          await faceMesh.send({ image: videoElement });
+        },
+        width: 640,
+        height: 480
+      });
+
+      mpCamera.start()
+        .then(() => {
+          infoDiv.textContent = "✅ Camera initialized. Monitoring...";
+        })
+        .catch((err) => {
+          infoDiv.textContent = `❌ Camera error: ${err.message}`;
+          console.error("getUserMedia error:", err);
+        });
+    }
+  </script>
+</body>
+</html>
