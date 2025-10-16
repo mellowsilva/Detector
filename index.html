@@ -170,7 +170,7 @@
     // CONFIGURATION
     // ────────────────────────────────────────────────────────────────
     const EAR_THRESHOLD = 0.212;
-    const EYES_CLOSED_DURATION = 3000; // 3 seconds
+    const EYES_CLOSED_DURATION = 2000; // 3 seconds
     const EYES_OPEN_ABORT_DURATION = 2000; // 2 seconds to abort
 
     // Firebase Configuration
@@ -417,7 +417,7 @@
       // Auto-progress through steps 2-5
       if (step >= 2 && step <= 5) {
         isProcessingStep = true;
-        const durations = { 2: 3000, 3: 3000, 4: 5000, 5: 0 };
+        const durations = { 2: 5000, 3: 7000, 4: 7000, 5: 0 };
         
         if (step < 5) {
           stepProgressionTimer = setTimeout(() => {
