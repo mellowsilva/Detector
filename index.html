@@ -169,8 +169,8 @@
     // ────────────────────────────────────────────────────────────────
     // CONFIGURATION
     // ────────────────────────────────────────────────────────────────
-    const EAR_THRESHOLD = 0.212;
-    const EYES_CLOSED_DURATION = 2000; // 3 seconds
+    const EAR_THRESHOLD = 0.211;
+    const EYES_CLOSED_DURATION = 2000; // 2 seconds
     const EYES_OPEN_ABORT_DURATION = 2000; // 2 seconds to abort
 
     // Firebase Configuration
@@ -490,7 +490,7 @@
                 if (currentStep === 1 && !isProcessingStep) {
                   progressToStep(2);
                 }
-              }, 2000);
+              }, 3000);
             }
           }
         } 
